@@ -2,7 +2,7 @@
 """Spark Atlas 词库工具。只用 Python 标准库。
 
 用法：
-  atlas.py ingest <库目录> <视角名> <原始输出.md>   把盲采子代理的输出拆成 cards/<id>.md
+  atlas.py ingest <库目录> <视角名> <原始输出.md>   按 <库>/fields.txt 的栏目，把盲采子代理的输出拆成 cards/<id>.md
   atlas.py merge <库目录> <保留id> <并入id>...      同一机理的卡合成一张，记异名和全部来源；并入卡的七栏留在「其他版本」
   atlas.py drop <库目录> <id>...                      删卡
   atlas.py domain <库目录> <id> <领域>                给一张卡设领域（可重复调用）
@@ -19,10 +19,21 @@ import re
 import sys
 from pathlib import Path
 
-FIELDS = ["出处", "核心机理", "实验靶点", "变量与做法", "观测信号与阈值", "常见误区", "可碰撞"]
+OLD_FIELDS = ["出处", "核心机理", "实验靶点", "变量与做法", "观测信号与阈值", "常见误区", "可碰撞"]
+FIELDS, FIELD = [], None
 HEAD = re.compile(r"^####\s+`([^`]+)`\s+[—-]+\s+(.+?)\s*$")
 EXTRA = "\n## 其他版本\n"
-FIELD = re.compile(r"^-\s+\**(" + "|".join(FIELDS) + r")\**\s*[:：]\s*\**\s*(.+)$")
+
+
+def load_fields(lib):
+    """库的栏目来自 <库>/fields.txt，每行「栏名：这一栏写什么」；没有这个文件的旧库用原来的七栏。"""
+    global FIELDS, FIELD
+    f = Path(lib) / "fields.txt"
+    if f.exists():
+        FIELDS = [re.split(r"[:：]", l, 1)[0].strip() for l in f.read_text().splitlines() if l.strip()]
+    else:
+        FIELDS = OLD_FIELDS
+    FIELD = re.compile(r"^-\s+\**(" + "|".join(map(re.escape, FIELDS)) + r")\**\s*[:：]\s*\**\s*(.+)$")
 
 
 def die(msg):
@@ -64,7 +75,7 @@ def read_card(path):
     text, _, extra = full.partition(EXTRA)
     title = re.search(r"^# (.+)$", text, re.M)
     meta = dict(re.findall(r"^- (领域|来源视角|异名|并入)：(.*)$", text, re.M))
-    fields = dict(re.findall(r"^- (" + "|".join(FIELDS) + r")：(.*)$", text, re.M))
+    fields = dict(re.findall(r"^- (" + "|".join(map(re.escape, FIELDS)) + r")：(.*)$", text, re.M))
     return {"title": title.group(1) if title else "", "meta": meta, "fields": fields, "extra": extra.strip("\n"), "text": full}
 
 
@@ -194,7 +205,7 @@ def index(lib):
         dangling = [x for x in re.findall(r"[a-z0-9]+(?:-[a-z0-9]+)+", c["fields"].get("可碰撞", "")) if x not in ids]
         if dangling:
             problems.append(f"{p.stem} 的可碰撞指向不存在的卡：{'、'.join(dangling)}")
-        rows.append((domain, f"{p.stem}｜{c['title']}｜{domain}｜{c['fields'].get('核心机理', '')}"))
+        rows.append((domain, f"{p.stem}｜{c['title']}｜{domain}｜{c['fields'].get(FIELDS[1], '')}"))
     rows.sort()
     (Path(lib) / "index.md").write_text("\n".join(r for _, r in rows) + "\n")
     counts = {}
@@ -244,6 +255,7 @@ def main(a):
         print(__doc__)
         return
     cmd, lib = a[0], str(Path(a[1]).expanduser())
+    load_fields(lib)
     if cmd == "ingest" and len(a) == 4:
         ingest(lib, a[2], a[3])
     elif cmd == "merge" and len(a) > 3:
