@@ -2,7 +2,7 @@
 """Spark Atlas 词库工具。只用 Python 标准库。
 
 用法：
-  atlas.py ingest <库目录> <望远镜名> <原始输出.md>   把盲采子代理的输出拆成 cards/<id>.md
+  atlas.py ingest <库目录> <视角名> <原始输出.md>   把盲采子代理的输出拆成 cards/<id>.md
   atlas.py merge <库目录> <保留id> <并入id>...      同一机理的卡合成一张，记异名和全部来源
   atlas.py drop <库目录> <id>...                      删卡
   atlas.py domain <库目录> <id> <领域>                给一张卡设领域（可重复调用）
@@ -50,13 +50,13 @@ def parse_raw(text):
 def read_card(path):
     text = path.read_text()
     title = re.search(r"^# (.+)$", text, re.M)
-    meta = dict(re.findall(r"^- (领域|来源望远镜|异名)：(.*)$", text, re.M))
+    meta = dict(re.findall(r"^- (领域|来源视角|异名)：(.*)$", text, re.M))
     fields = dict(re.findall(r"^- (" + "|".join(FIELDS) + r")：(.*)$", text, re.M))
     return {"title": title.group(1) if title else "", "meta": meta, "fields": fields, "text": text}
 
 
-def write_card(path, title, fields, telescope, domain="", alias=""):
-    lines = [f"# {title}", "", f"- 领域：{domain}", f"- 来源望远镜：{telescope}"]
+def write_card(path, title, fields, view, domain="", alias=""):
+    lines = [f"# {title}", "", f"- 领域：{domain}", f"- 来源视角：{view}"]
     if alias:
         lines.append(f"- 异名：{alias}")
     lines.append("")
@@ -64,7 +64,7 @@ def write_card(path, title, fields, telescope, domain="", alias=""):
     path.write_text("\n".join(lines) + "\n")
 
 
-def ingest(lib, telescope, raw):
+def ingest(lib, view, raw):
     cards = parse_raw(Path(raw).read_text())
     if not cards:
         die(f"{raw} 里没有找到「#### `id` — 名称」格式的卡")
@@ -75,13 +75,13 @@ def ingest(lib, telescope, raw):
         p = out / f"{c['id']}.md"
         if p.exists():
             old = read_card(p)
-            tele = old["meta"].get("来源望远镜", "")
-            if telescope not in tele:
-                tele = f"{tele}、{telescope}" if tele else telescope
+            tele = old["meta"].get("来源视角", "")
+            if view not in tele:
+                tele = f"{tele}、{view}" if tele else view
             write_card(p, old["title"], old["fields"], tele, old["meta"].get("领域", ""), old["meta"].get("异名", ""))
-            print(f"重复  {c['id']}：已有同 id 的卡，只追加来源望远镜；请人工判断是否合并内容")
+            print(f"重复  {c['id']}：已有同 id 的卡，只追加来源视角；请人工判断是否合并内容")
             continue
-        write_card(p, c["title"], c["fields"], telescope)
+        write_card(p, c["title"], c["fields"], view)
         print(f"{'缺栏' if missing else '入库'}  {c['id']}" + (f"：缺 {'、'.join(missing)}" if missing else ""))
     print(f"共 {len(cards)} 张。下一步：按内容给每张卡设领域（domain/domains），再运行 index。")
 
@@ -92,14 +92,14 @@ def merge(lib, keep, drops):
     if not kp.exists():
         die(f"没有卡 {keep}")
     k = read_card(kp)
-    teles = [t for t in k["meta"].get("来源望远镜", "").split("、") if t]
+    teles = [t for t in k["meta"].get("来源视角", "").split("、") if t]
     aliases = [a for a in k["meta"].get("异名", "").split("、") if a]
     for cid in drops:
         p = d / f"{cid}.md"
         if not p.exists():
             die(f"没有卡 {cid}")
         c = read_card(p)
-        teles += [t for t in c["meta"].get("来源望远镜", "").split("、") if t and t not in teles]
+        teles += [t for t in c["meta"].get("来源视角", "").split("、") if t and t not in teles]
         if c["title"] not in aliases and c["title"] != k["title"]:
             aliases.append(c["title"])
     write_card(kp, k["title"], k["fields"], "、".join(teles), k["meta"].get("领域", ""), "、".join(aliases))
