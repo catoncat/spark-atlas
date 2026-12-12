@@ -3,7 +3,7 @@
 
 用法：
   atlas.py ingest <库目录> <视角名> <原始输出.md>   把盲采子代理的输出拆成 cards/<id>.md
-  atlas.py merge <库目录> <保留id> <并入id>...      同一机理的卡合成一张，记异名和全部来源
+  atlas.py merge <库目录> <保留id> <并入id>...      同一机理的卡合成一张，记异名和全部来源；并入卡的七栏留在「其他版本」
   atlas.py drop <库目录> <id>...                      删卡
   atlas.py domain <库目录> <id> <领域>                给一张卡设领域（可重复调用）
   atlas.py domains <库目录> <映射.tsv>                批量设领域，每行「id<TAB>领域」
@@ -21,12 +21,21 @@ from pathlib import Path
 
 FIELDS = ["出处", "核心机理", "实验靶点", "变量与做法", "观测信号与阈值", "常见误区", "可碰撞"]
 HEAD = re.compile(r"^####\s+`([^`]+)`\s+[—-]+\s+(.+?)\s*$")
+EXTRA = "\n## 其他版本\n"
 FIELD = re.compile(r"^-\s+\**(" + "|".join(FIELDS) + r")\**\s*[:：]\s*\**\s*(.+)$")
 
 
 def die(msg):
     print(f"错误：{msg}", file=sys.stderr)
     sys.exit(1)
+
+
+def norm_id(cid):
+    return re.sub(r"[\s_]+", "-", cid.strip().lower())
+
+
+def field_lines(fields):
+    return [f"- {k}：{fields.get(k, '')}" for k in FIELDS]
 
 
 def parse_raw(text):
@@ -37,31 +46,38 @@ def parse_raw(text):
         if m:
             if cur:
                 cards.append(cur)
-            cur = {"id": m.group(1).strip(), "title": m.group(2).strip(), "fields": {}}
+            cur = {"id": norm_id(m.group(1)), "title": m.group(2).strip(), "fields": {}}
             continue
         f = FIELD.match(s)
         if f and cur:
-            cur["fields"][f.group(1)] = f.group(2).strip()
+            val = f.group(2).strip()
+            if f.group(1) == "可碰撞":
+                val = re.sub(r"`([^`]+)`", lambda m: f"`{norm_id(m.group(1))}`", val)
+            cur["fields"][f.group(1)] = val
     if cur:
         cards.append(cur)
     return cards
 
 
 def read_card(path):
-    text = path.read_text()
+    full = path.read_text()
+    text, _, extra = full.partition(EXTRA)
     title = re.search(r"^# (.+)$", text, re.M)
     meta = dict(re.findall(r"^- (领域|来源视角|异名)：(.*)$", text, re.M))
     fields = dict(re.findall(r"^- (" + "|".join(FIELDS) + r")：(.*)$", text, re.M))
-    return {"title": title.group(1) if title else "", "meta": meta, "fields": fields, "text": text}
+    return {"title": title.group(1) if title else "", "meta": meta, "fields": fields, "extra": extra.strip("\n"), "text": full}
 
 
-def write_card(path, title, fields, view, domain="", alias=""):
+def write_card(path, title, fields, view, domain="", alias="", extra=""):
     lines = [f"# {title}", "", f"- 领域：{domain}", f"- 来源视角：{view}"]
     if alias:
         lines.append(f"- 异名：{alias}")
     lines.append("")
-    lines += [f"- {k}：{fields.get(k, '')}" for k in FIELDS]
-    path.write_text("\n".join(lines) + "\n")
+    lines += field_lines(fields)
+    text = "\n".join(lines) + "\n"
+    if extra:
+        text += EXTRA + "\n" + extra.strip("\n") + "\n"
+    path.write_text(text)
 
 
 def ingest(lib, view, raw):
@@ -78,8 +94,9 @@ def ingest(lib, view, raw):
             tele = old["meta"].get("来源视角", "")
             if view not in tele:
                 tele = f"{tele}、{view}" if tele else view
-            write_card(p, old["title"], old["fields"], tele, old["meta"].get("领域", ""), old["meta"].get("异名", ""))
-            print(f"重复  {c['id']}：已有同 id 的卡，只追加来源视角；请人工判断是否合并内容")
+            extra = "\n\n".join(x for x in [old["extra"], "\n".join([f"### {c['title']}（{view}）"] + field_lines(c["fields"]))] if x)
+            write_card(p, old["title"], old["fields"], tele, old["meta"].get("领域", ""), old["meta"].get("异名", ""), extra)
+            print(f"重复  {c['id']}：已有同 id 的卡，新内容存进它的「其他版本」；需要时把更好的栏挪进正文")
             continue
         write_card(p, c["title"], c["fields"], view)
         print(f"{'缺栏' if missing else '入库'}  {c['id']}" + (f"：缺 {'、'.join(missing)}" if missing else ""))
@@ -94,6 +111,7 @@ def merge(lib, keep, drops):
     k = read_card(kp)
     teles = [t for t in k["meta"].get("来源视角", "").split("、") if t]
     aliases = [a for a in k["meta"].get("异名", "").split("、") if a]
+    extras = [k["extra"]] if k["extra"] else []
     for cid in drops:
         p = d / f"{cid}.md"
         if not p.exists():
@@ -102,7 +120,10 @@ def merge(lib, keep, drops):
         teles += [t for t in c["meta"].get("来源视角", "").split("、") if t and t not in teles]
         if c["title"] not in aliases and c["title"] != k["title"]:
             aliases.append(c["title"])
-    write_card(kp, k["title"], k["fields"], "、".join(teles), k["meta"].get("领域", ""), "、".join(aliases))
+        extras.append("\n".join([f"### {c['title']}（{c['meta'].get('来源视角', '')}）"] + field_lines(c["fields"])))
+        if c["extra"]:
+            extras.append(c["extra"])
+    write_card(kp, k["title"], k["fields"], "、".join(teles), k["meta"].get("领域", ""), "、".join(aliases), "\n\n".join(extras))
     for cid in drops:
         (d / f"{cid}.md").unlink()
     pat = re.compile(r"(?<![\w-])(" + "|".join(map(re.escape, drops)) + r")(?![\w-])")
@@ -120,7 +141,13 @@ def drop(lib, ids):
         if not p.exists():
             die(f"没有卡 {cid}")
         p.unlink()
-    print(f"已删除 {'、'.join(ids)}。运行 index 检查是否有卡仍引用它们。")
+    pat = re.compile(r"[、，,]?\s*`(" + "|".join(map(re.escape, ids)) + r")`")
+    for p in (Path(lib) / "cards").glob("*.md"):
+        text = p.read_text()
+        new = re.sub(r"^(- 可碰撞：.*)$", lambda m: pat.sub("", m.group(1)).replace("：、", "："), text, flags=re.M)
+        if new != text:
+            p.write_text(new)
+    print(f"已删除 {'、'.join(ids)}，并从其他卡的可碰撞里去掉了对它们的引用。")
 
 
 def set_domain(lib, cid, domain):
@@ -138,7 +165,11 @@ def set_domains(lib, tsv):
         parts = line.split("\t")
         if len(parts) != 2:
             die(f"{tsv} 第 {n} 行不是「id<TAB>领域」")
-        set_domain(lib, parts[0].strip(), parts[1].strip())
+        cid = norm_id(parts[0])
+        if not (Path(lib) / "cards" / f"{cid}.md").exists():
+            print(f"跳过  {cid}：没有这张卡")
+            continue
+        set_domain(lib, cid, parts[1].strip())
 
 
 def index(lib):

@@ -22,11 +22,11 @@ Agent 在项目里待久了，会被现有设计和用户的措辞锚定。Spark
 
 ## 选分支
 
-- `<库>/index.md` 还不存在，或用户要新视角：读 [references/build.md](references/build.md) 建库。
+- `<库>/index.md` 还不存在，或用户要新视角：读 [references/build.md](references/build.md) 建库。用户原本要的是审视、点子或成品时，建完库接着走那个分支。
 - 用户想知道根本设计有什么问题，或找不到角度提问：读 [references/audit.md](references/audit.md)。
 - 用户要新点子，或想拿陌生的词撞一撞：读 [references/brainstorm.md](references/brainstorm.md)。
 - 用户要一个能直接用的东西，比如一段文字、一个方案或一处改动：读 [references/craft.md](references/craft.md)。
 
-用库的三个分支都从同一处开始：读 `<库>/README.md`、全量 `index.md` 和 `notes.md`。`notes.md` 记着以前用过的卡和没验证完的事，从那里接着做。
+用库的三个分支都从同一处开始：读 `<库>/README.md`、`<库>/index.md` 全量和 `<库>/notes.md`。`<库>/notes.md` 记着以前用过的卡和没验证完的事，从那里接着做。
 
 用完在 `<库>/notes.md` 追加一条：日期、用了哪些卡（写卡片 id）、命中或证伪了什么、证据在哪、还有什么待验证。
