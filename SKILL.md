@@ -18,7 +18,7 @@ Agent 在项目里待久了，会被现有设计和用户的措辞锚定。Spark
 
 入库、合并、索引、抽卡、查卡都用 `scripts/atlas.py`，用法看 `python3 scripts/atlas.py --help`。
 
-每张卡七栏，格式以 [assets/collector-prompt.md](assets/collector-prompt.md) 为准。卡的价值在后五栏：实验靶点、变量与做法、观测信号与阈值、常见误区、可碰撞。它们把一个名词变成能对着项目执行的检验。
+每张卡七栏，格式以 [assets/collector-prompt.md](assets/collector-prompt.md) 为准。卡的价值在后五栏：实验靶点、变量与做法、观测信号与阈值、常见误区、可碰撞。它们把一个名词变成能对着项目执行的检验。卡里的阈值多是大样本下的经验值，标了「待查」的更是，用时只当方向参考。
 
 ## 选分支
 

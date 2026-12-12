@@ -63,15 +63,17 @@ def read_card(path):
     full = path.read_text()
     text, _, extra = full.partition(EXTRA)
     title = re.search(r"^# (.+)$", text, re.M)
-    meta = dict(re.findall(r"^- (领域|来源视角|异名)：(.*)$", text, re.M))
+    meta = dict(re.findall(r"^- (领域|来源视角|异名|并入)：(.*)$", text, re.M))
     fields = dict(re.findall(r"^- (" + "|".join(FIELDS) + r")：(.*)$", text, re.M))
     return {"title": title.group(1) if title else "", "meta": meta, "fields": fields, "extra": extra.strip("\n"), "text": full}
 
 
-def write_card(path, title, fields, view, domain="", alias="", extra=""):
+def write_card(path, title, fields, view, domain="", alias="", extra="", merged=""):
     lines = [f"# {title}", "", f"- 领域：{domain}", f"- 来源视角：{view}"]
     if alias:
         lines.append(f"- 异名：{alias}")
+    if merged:
+        lines.append(f"- 并入：{merged}")
     lines.append("")
     lines += field_lines(fields)
     text = "\n".join(lines) + "\n"
@@ -86,17 +88,18 @@ def ingest(lib, view, raw):
         die(f"{raw} 里没有找到「#### `id` — 名称」格式的卡")
     out = Path(lib) / "cards"
     out.mkdir(parents=True, exist_ok=True)
+    owner = {m: q.stem for q in out.glob("*.md") for m in read_card(q)["meta"].get("并入", "").split("、") if m}
     for c in cards:
         missing = [k for k in FIELDS if not c["fields"].get(k)]
-        p = out / f"{c['id']}.md"
+        p = out / f"{owner.get(c['id'], c['id'])}.md"
         if p.exists():
             old = read_card(p)
             tele = old["meta"].get("来源视角", "")
             if view not in tele:
                 tele = f"{tele}、{view}" if tele else view
             extra = "\n\n".join(x for x in [old["extra"], "\n".join([f"### {c['title']}（{view}）"] + field_lines(c["fields"]))] if x)
-            write_card(p, old["title"], old["fields"], tele, old["meta"].get("领域", ""), old["meta"].get("异名", ""), extra)
-            print(f"重复  {c['id']}：已有同 id 的卡，新内容存进它的「其他版本」；需要时把更好的栏挪进正文")
+            write_card(p, old["title"], old["fields"], tele, old["meta"].get("领域", ""), old["meta"].get("异名", ""), extra, old["meta"].get("并入", ""))
+            print(f"重复  {c['id']}→{p.stem}：已有这张卡，新内容存进它的「其他版本」；需要时把更好的栏挪进正文")
             continue
         write_card(p, c["title"], c["fields"], view)
         print(f"{'缺栏' if missing else '入库'}  {c['id']}" + (f"：缺 {'、'.join(missing)}" if missing else ""))
@@ -112,6 +115,7 @@ def merge(lib, keep, drops):
     teles = [t for t in k["meta"].get("来源视角", "").split("、") if t]
     aliases = [a for a in k["meta"].get("异名", "").split("、") if a]
     extras = [k["extra"]] if k["extra"] else []
+    merged = [m for m in k["meta"].get("并入", "").split("、") if m]
     for cid in drops:
         p = d / f"{cid}.md"
         if not p.exists():
@@ -120,10 +124,11 @@ def merge(lib, keep, drops):
         teles += [t for t in c["meta"].get("来源视角", "").split("、") if t and t not in teles]
         if c["title"] not in aliases and c["title"] != k["title"]:
             aliases.append(c["title"])
+        merged += [m for m in [cid] + c["meta"].get("并入", "").split("、") if m and m not in merged]
         extras.append("\n".join([f"### {c['title']}（{c['meta'].get('来源视角', '')}）"] + field_lines(c["fields"])))
         if c["extra"]:
             extras.append(c["extra"])
-    write_card(kp, k["title"], k["fields"], "、".join(teles), k["meta"].get("领域", ""), "、".join(aliases), "\n\n".join(extras))
+    write_card(kp, k["title"], k["fields"], "、".join(teles), k["meta"].get("领域", ""), "、".join(aliases), "\n\n".join(extras), "、".join(merged))
     for cid in drops:
         (d / f"{cid}.md").unlink()
     pat = re.compile(r"(?<![\w-])(" + "|".join(map(re.escape, drops)) + r")(?![\w-])")
