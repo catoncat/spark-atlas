@@ -1,0 +1,235 @@
+#!/usr/bin/env python3
+"""Spark Atlas 词库工具。只用 Python 标准库。
+
+用法：
+  atlas.py ingest <库目录> <望远镜名> <原始输出.md>   把盲采子代理的输出拆成 cards/<id>.md
+  atlas.py merge <库目录> <保留id> <并入id>...      同一机理的卡合成一张，记异名和全部来源
+  atlas.py drop <库目录> <id>...                      删卡
+  atlas.py domain <库目录> <id> <领域>                给一张卡设领域（可重复调用）
+  atlas.py domains <库目录> <映射.tsv>                批量设领域，每行「id<TAB>领域」
+  atlas.py index <库目录>                             检查全部卡并重建 index.md
+  atlas.py draw <库目录> [张数] [领域]                随机抽卡，打印索引行
+  atlas.py show <库目录> <id>...                      打印全卡
+  atlas.py search <库目录> <关键词>...                在全卡和 notes.md 里找同时含全部关键词的卡和记录
+
+库目录一般是 ~/.local/share/spark-atlas/<项目>。
+"""
+import random
+import re
+import sys
+from pathlib import Path
+
+FIELDS = ["出处", "核心机理", "实验靶点", "变量与做法", "观测信号与阈值", "常见误区", "可碰撞"]
+HEAD = re.compile(r"^####\s+`([^`]+)`\s+[—-]+\s+(.+?)\s*$")
+FIELD = re.compile(r"^-\s+\**(" + "|".join(FIELDS) + r")\**\s*[:：]\s*\**\s*(.+)$")
+
+
+def die(msg):
+    print(f"错误：{msg}", file=sys.stderr)
+    sys.exit(1)
+
+
+def parse_raw(text):
+    cards, cur = [], None
+    for line in text.splitlines():
+        s = line.strip()
+        m = HEAD.match(s)
+        if m:
+            if cur:
+                cards.append(cur)
+            cur = {"id": m.group(1).strip(), "title": m.group(2).strip(), "fields": {}}
+            continue
+        f = FIELD.match(s)
+        if f and cur:
+            cur["fields"][f.group(1)] = f.group(2).strip()
+    if cur:
+        cards.append(cur)
+    return cards
+
+
+def read_card(path):
+    text = path.read_text()
+    title = re.search(r"^# (.+)$", text, re.M)
+    meta = dict(re.findall(r"^- (领域|来源望远镜|异名)：(.*)$", text, re.M))
+    fields = dict(re.findall(r"^- (" + "|".join(FIELDS) + r")：(.*)$", text, re.M))
+    return {"title": title.group(1) if title else "", "meta": meta, "fields": fields, "text": text}
+
+
+def write_card(path, title, fields, telescope, domain="", alias=""):
+    lines = [f"# {title}", "", f"- 领域：{domain}", f"- 来源望远镜：{telescope}"]
+    if alias:
+        lines.append(f"- 异名：{alias}")
+    lines.append("")
+    lines += [f"- {k}：{fields.get(k, '')}" for k in FIELDS]
+    path.write_text("\n".join(lines) + "\n")
+
+
+def ingest(lib, telescope, raw):
+    cards = parse_raw(Path(raw).read_text())
+    if not cards:
+        die(f"{raw} 里没有找到「#### `id` — 名称」格式的卡")
+    out = Path(lib) / "cards"
+    out.mkdir(parents=True, exist_ok=True)
+    for c in cards:
+        missing = [k for k in FIELDS if not c["fields"].get(k)]
+        p = out / f"{c['id']}.md"
+        if p.exists():
+            old = read_card(p)
+            tele = old["meta"].get("来源望远镜", "")
+            if telescope not in tele:
+                tele = f"{tele}、{telescope}" if tele else telescope
+            write_card(p, old["title"], old["fields"], tele, old["meta"].get("领域", ""), old["meta"].get("异名", ""))
+            print(f"重复  {c['id']}：已有同 id 的卡，只追加来源望远镜；请人工判断是否合并内容")
+            continue
+        write_card(p, c["title"], c["fields"], telescope)
+        print(f"{'缺栏' if missing else '入库'}  {c['id']}" + (f"：缺 {'、'.join(missing)}" if missing else ""))
+    print(f"共 {len(cards)} 张。下一步：按内容给每张卡设领域（domain/domains），再运行 index。")
+
+
+def merge(lib, keep, drops):
+    d = Path(lib) / "cards"
+    kp = d / f"{keep}.md"
+    if not kp.exists():
+        die(f"没有卡 {keep}")
+    k = read_card(kp)
+    teles = [t for t in k["meta"].get("来源望远镜", "").split("、") if t]
+    aliases = [a for a in k["meta"].get("异名", "").split("、") if a]
+    for cid in drops:
+        p = d / f"{cid}.md"
+        if not p.exists():
+            die(f"没有卡 {cid}")
+        c = read_card(p)
+        teles += [t for t in c["meta"].get("来源望远镜", "").split("、") if t and t not in teles]
+        if c["title"] not in aliases and c["title"] != k["title"]:
+            aliases.append(c["title"])
+    write_card(kp, k["title"], k["fields"], "、".join(teles), k["meta"].get("领域", ""), "、".join(aliases))
+    for cid in drops:
+        (d / f"{cid}.md").unlink()
+    pat = re.compile(r"(?<![\w-])(" + "|".join(map(re.escape, drops)) + r")(?![\w-])")
+    for p in d.glob("*.md"):
+        text = p.read_text()
+        new = re.sub(r"^(- 可碰撞：.*)$", lambda m: pat.sub(keep, m.group(1)), text, flags=re.M)
+        if new != text:
+            p.write_text(new)
+    print(f"已并入 {keep}：删除 {'、'.join(drops)}；来源 {len(teles)} 路")
+
+
+def drop(lib, ids):
+    for cid in ids:
+        p = Path(lib) / "cards" / f"{cid}.md"
+        if not p.exists():
+            die(f"没有卡 {cid}")
+        p.unlink()
+    print(f"已删除 {'、'.join(ids)}。运行 index 检查是否有卡仍引用它们。")
+
+
+def set_domain(lib, cid, domain):
+    p = Path(lib) / "cards" / f"{cid}.md"
+    if not p.exists():
+        die(f"没有卡 {cid}")
+    text = re.sub(r"^- 领域：.*$", f"- 领域：{domain}", p.read_text(), count=1, flags=re.M)
+    p.write_text(text)
+
+
+def set_domains(lib, tsv):
+    for n, line in enumerate(Path(tsv).read_text().splitlines(), 1):
+        if not line.strip():
+            continue
+        parts = line.split("\t")
+        if len(parts) != 2:
+            die(f"{tsv} 第 {n} 行不是「id<TAB>领域」")
+        set_domain(lib, parts[0].strip(), parts[1].strip())
+
+
+def index(lib):
+    cards_dir = Path(lib) / "cards"
+    if not cards_dir.is_dir():
+        die(f"{cards_dir} 不存在，先运行 ingest")
+    rows, problems = [], []
+    for p in sorted(cards_dir.glob("*.md")):
+        c = read_card(p)
+        missing = [k for k in FIELDS if not c["fields"].get(k)]
+        domain = c["meta"].get("领域", "")
+        if missing:
+            problems.append(f"{p.stem} 缺 {'、'.join(missing)}")
+        if not domain:
+            problems.append(f"{p.stem} 没有领域")
+        ids = {q.stem for q in cards_dir.glob("*.md")}
+        dangling = [x for x in re.findall(r"[a-z0-9]+(?:-[a-z0-9]+)+", c["fields"].get("可碰撞", "")) if x not in ids]
+        if dangling:
+            problems.append(f"{p.stem} 的可碰撞指向不存在的卡：{'、'.join(dangling)}")
+        rows.append((domain, f"{p.stem}｜{c['title']}｜{domain}｜{c['fields'].get('核心机理', '')}"))
+    rows.sort()
+    (Path(lib) / "index.md").write_text("\n".join(r for _, r in rows) + "\n")
+    counts = {}
+    for d, _ in rows:
+        counts[d or "（无）"] = counts.get(d or "（无）", 0) + 1
+    print(f"index.md 已重建：{len(rows)} 张。领域分布：" + "，".join(f"{k} {v}" for k, v in counts.items()))
+    for x in problems:
+        print(f"待处理  {x}")
+
+
+def draw(lib, n=3, domain=None):
+    idx = Path(lib) / "index.md"
+    if not idx.exists():
+        die("没有 index.md，先运行 index")
+    lines = [l for l in idx.read_text().splitlines() if l.strip()]
+    if domain:
+        lines = [l for l in lines if l.split("｜")[2] == domain]
+    for l in random.sample(lines, min(n, len(lines))):
+        print(l)
+
+
+def show(lib, ids):
+    for cid in ids:
+        p = Path(lib) / "cards" / f"{cid}.md"
+        print(p.read_text() if p.exists() else f"没有卡 {cid}\n")
+
+
+def search(lib, words):
+    hits = 0
+    for p in sorted((Path(lib) / "cards").glob("*.md")):
+        text = p.read_text()
+        if all(w.lower() in text.lower() for w in words):
+            hits += 1
+            line = next((l for l in text.splitlines() if any(w.lower() in l.lower() for w in words) and not l.startswith("#")), "")
+            print(f"{p.stem}｜{text.splitlines()[0].lstrip('# ')}｜{line.strip()[:120]}")
+    notes = Path(lib) / "notes.md"
+    if notes.exists():
+        for n, l in enumerate(notes.read_text().splitlines(), 1):
+            if all(w.lower() in l.lower() for w in words):
+                print(f"notes.md:{n}｜{l.strip()[:160]}")
+    if not hits:
+        print("没有卡同时含这些关键词")
+
+
+def main(a):
+    if len(a) < 2 or a[0] in ("-h", "--help"):
+        print(__doc__)
+        return
+    cmd, lib = a[0], str(Path(a[1]).expanduser())
+    if cmd == "ingest" and len(a) == 4:
+        ingest(lib, a[2], a[3])
+    elif cmd == "merge" and len(a) > 3:
+        merge(lib, a[2], a[3:])
+    elif cmd == "drop" and len(a) > 2:
+        drop(lib, a[2:])
+    elif cmd == "domain" and len(a) == 4:
+        set_domain(lib, a[2], a[3])
+    elif cmd == "domains" and len(a) == 3:
+        set_domains(lib, a[2])
+    elif cmd == "index":
+        index(lib)
+    elif cmd == "draw":
+        draw(lib, int(a[2]) if len(a) > 2 else 3, a[3] if len(a) > 3 else None)
+    elif cmd == "search" and len(a) > 2:
+        search(lib, a[2:])
+    elif cmd == "show" and len(a) > 2:
+        show(lib, a[2:])
+    else:
+        print(__doc__)
+        sys.exit(2)
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])
